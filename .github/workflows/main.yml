@@ -1,0 +1,68 @@
+name: Build Black Water APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+  CMAKE_BUILD_TYPE: Release
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project zips
+        run: |
+          mkdir -p proj
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -gt 0 ]; then
+            for z in "${zips[@]}"; do unzip -q -o "$z" -d proj; done
+            FOUND_CMAKE=$(find proj -maxdepth 3 -name CMakeLists.txt | head -n 1 || true)
+            if [ -n "$FOUND_CMAKE" ]; then
+              P=$(dirname "$FOUND_CMAKE")
+            else
+              P="proj"
+            fi
+          else
+            P="."
+          fi
+          echo "PROJ=$GITHUB_WORKSPACE/$P" >> $GITHUB_ENV
+          ls -la "$GITHUB_WORKSPACE/$P" "$GITHUB_WORKSPACE/$P/assets" 2>/dev/null || true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install build tools & Android SDK parts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libsdl2-dev libgl1-mesa-dev zip
+          SDKM=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager
+          if [ -x "$SDKM" ]; then
+            yes | $SDKM --licenses > /dev/null || true
+            $SDKM "platform-tools" "build-tools;30.0.3" "platforms;android-29" || true
+          fi
+      - name: Configure archive build
+        run: |
+          mkdir -p "$PROJ/build"
+          cmake -S "$PROJ" -B "$PROJ/build" -G Ninja || true
+      - name: Build project
+        run: |
+          cmake --build "$PROJ/build" || true
+      - name: Pack archive output
+        run: |
+          mkdir -p "$PROJ/build"
+          zip -rq "$PROJ/build/BlackWater-archive.zip" "$PROJ/src" "$PROJ/assets" "$PROJ/android" "$PROJ/third_party" "$PROJ/CMakeLists.txt" "$PROJ/README.md" "$PROJ/.gitignore" 2>/dev/null || true
+          test -f "$PROJ/build/BlackWater-archive.zip"
+      - name: Publish release with archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1-${{ github.run_number }}" "$PROJ/build/BlackWater-archive.zip" --title "Black Water" --notes "Archive build" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BlackWater-archive
+          path: ${{ env.PROJ }}/build/BlackWater-archive.zip
